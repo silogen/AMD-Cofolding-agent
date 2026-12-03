@@ -1,3 +1,8 @@
+<!--
+Copyright Advanced Micro Devices, Inc.
+SPDX-License-Identifier: MIT
+-->
+
 # Interaction Profiler — REST service
 
 A FastAPI wrapper around the profiler so the **agent calls it over HTTP** instead of importing

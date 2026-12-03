@@ -27,10 +27,10 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from rdkit import Chem, RDLogger, DataStructs
+from rdkit import Chem, DataStructs, RDLogger
+from rdkit.Avalon import pyAvalonTools
 from rdkit.Chem import Descriptors
 from rdkit.ML.Descriptors.MoleculeDescriptors import MolecularDescriptorCalculator
-from rdkit.Avalon import pyAvalonTools
 
 from retrodmta_predictor.standardize import standardize_one
 

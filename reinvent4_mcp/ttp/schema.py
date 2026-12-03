@@ -112,44 +112,183 @@ class TransformConfig(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+TEMPLATE_SUFFIXES = (".cif", ".mmcif", ".pdb", ".ent")
+
+
+class TemplateConfig(BaseModel):
+    """A structure Boltz-2 conditions the cofold on (its YAML ``templates:``)."""
+
+    model_config = {"extra": "forbid"}
+
+    path: str = Field(
+        description=(
+            "Template structure (.cif/.mmcif or .pdb/.ent), relative to the "
+            "shared volume or absolute. Boltz names templates after the file "
+            "stem, so stems must be unique."
+        ),
+    )
+    chain_id: Optional[str] = Field(
+        default=None,
+        description="Protein chain of the template file to use; None lets Boltz pick",
+    )
+    force: bool = Field(
+        default=False,
+        description="Hold the cofold to the template with a potential; needs threshold",
+    )
+    threshold: Optional[float] = Field(
+        default=None,
+        description="Distance in Angstrom the forced template may deviate by",
+    )
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, v: str) -> str:
+        v = v.strip()
+        if not v.lower().endswith(TEMPLATE_SUFFIXES):
+            raise ValueError(
+                f"Template '{v}' must be a {', '.join(TEMPLATE_SUFFIXES)} file"
+            )
+        return v
+
+    @field_validator("chain_id")
+    @classmethod
+    def _validate_chain(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return v.strip() or None
+
+    @model_validator(mode="after")
+    def _validate_force(self) -> "TemplateConfig":
+        if self.threshold is not None and self.threshold <= 0:
+            raise ValueError("Template threshold must be positive (Angstrom)")
+        if self.force and self.threshold is None:
+            raise ValueError("A forced template needs a threshold (Angstrom)")
+        return self
+
+
 class TargetConfig(BaseModel):
     """Protein target information for structure-based scoring.
 
-    ``protein_sequence`` is required for Boltz cofolding.  Other fields
-    supply additional structural context.
+    The protein Boltz folds is ``protein_sequence``, or the chain
+    ``structure_chain`` of ``structure_path``: exactly one of the two is
+    required.  Other fields supply additional structural context.
     """
 
     model_config = {"extra": "forbid"}
 
-    protein_sequence: str = Field(
-        description="Full amino-acid sequence of the target protein",
+    protein_sequence: Optional[str] = Field(
+        default=None,
+        description=(
+            "Amino-acid sequence Boltz folds. Prefer the construct (the chain "
+            "of a crystal structure, or the domain) to the full-length "
+            "protein: Boltz cost grows steeply with length. Must match the "
+            "query sequence of msa_path, else Boltz folds the MSA's query. "
+            "Leave out when structure_path gives the protein."
+        ),
+    )
+    structure_path: Optional[str] = Field(
+        default=None,
+        description=(
+            "Structure file (.cif/.mmcif or .pdb/.ent), relative to the shared "
+            "volume or absolute, whose chain structure_chain is the protein "
+            "Boltz folds: the deposited construct (SEQRES / entity_poly) when "
+            "the file has one, else the residues with coordinates. Read when "
+            "the scorer is built; instead of protein_sequence. Not a template: "
+            "add it to templates for that."
+        ),
+    )
+    structure_chain: Optional[str] = Field(
+        default=None,
+        description="Chain of structure_path (author chain id); may be left out when the file holds one protein",
     )
     pdb_id: Optional[str] = Field(
         default=None,
-        description="PDB identifier (e.g. '3KRR')",
+        description="PDB identifier (e.g. '3KRR'); provenance only, no service reads it",
     )
     msa_path: Optional[str] = Field(
         default=None,
-        description="Path to pre-computed MSA file (.a3m)",
+        description="Pre-computed MSA (.a3m), relative to the shared volume or absolute; Boltz uses it instead of the MSA server",
     )
     protein_pdb_path: Optional[str] = Field(
         default=None,
-        description="Path to protein structure PDB file",
+        description=(
+            "Protein structure PoseBusters checks Boltz poses against, instead "
+            "of the Boltz complex itself; it must be in the frame of the "
+            "predicted poses and readable by the PoseBusters service. Boltz "
+            "does not read it."
+        ),
     )
+    templates: list[TemplateConfig] = Field(
+        default_factory=list,
+        description=(
+            "Structures Boltz-2 uses as templates for the cofold, e.g. a "
+            "cleaned single-chain crystal structure of the target."
+        ),
+    )
+
+    @field_validator("templates")
+    @classmethod
+    def _validate_templates(cls, v: list[TemplateConfig]) -> list[TemplateConfig]:
+        stems = [re.split(r"[\\/]", t.path)[-1].rsplit(".", 1)[0] for t in v]
+        dupes = sorted({s for s in stems if stems.count(s) > 1})
+        if dupes:
+            raise ValueError(
+                f"Template file names must be unique (Boltz names templates by file name): {', '.join(dupes)}"
+            )
+        return v
+
+    @field_validator("structure_path")
+    @classmethod
+    def _validate_structure_path(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        v = v.strip()
+        if not v.lower().endswith(TEMPLATE_SUFFIXES):
+            raise ValueError(
+                f"structure_path '{v}' must be a {', '.join(TEMPLATE_SUFFIXES)} file"
+            )
+        return v
+
+    @field_validator("structure_chain")
+    @classmethod
+    def _validate_structure_chain(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return v.strip() or None
+
+    @model_validator(mode="after")
+    def _validate_protein(self) -> "TargetConfig":
+        if self.protein_sequence and self.structure_path:
+            raise ValueError(
+                "Give protein_sequence or structure_path (the sequence is read "
+                "from the structure's chain), not both"
+            )
+        if not self.protein_sequence and not self.structure_path:
+            raise ValueError("The target needs protein_sequence or structure_path")
+        if self.structure_chain and not self.structure_path:
+            raise ValueError("structure_chain needs structure_path")
+        return self
 
     @field_validator("protein_sequence")
     @classmethod
-    def _validate_sequence(cls, v: str) -> str:
-        v = v.strip().upper()
-        if len(v) < 10:
-            raise ValueError("Protein sequence must be at least 10 residues")
-        invalid = set(v) - _VALID_AMINO_ACIDS
-        if invalid:
-            raise ValueError(
-                f"Invalid amino-acid characters: {', '.join(sorted(invalid))}. "
-                f"Sequence must only contain standard amino acids."
-            )
-        return v
+    def _validate_sequence(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        return check_protein_sequence(v)
+
+
+def check_protein_sequence(v: str) -> str:
+    """The sequence upper-cased, or ValueError when Boltz cannot fold it."""
+    v = v.strip().upper()
+    if len(v) < 10:
+        raise ValueError("Protein sequence must be at least 10 residues")
+    invalid = set(v) - _VALID_AMINO_ACIDS
+    if invalid:
+        raise ValueError(
+            f"Invalid amino-acid characters: {', '.join(sorted(invalid))}. "
+            f"Sequence must only contain standard amino acids."
+        )
+    return v
 
 
 # ---------------------------------------------------------------------------
@@ -509,7 +648,7 @@ class TTP(BaseModel):
         if boltz_objectives and self.target is None:
             raise ValueError(
                 f"Objectives {boltz_objectives} use Boltz scoring which requires "
-                f"a 'target' section with at least 'protein_sequence'."
+                f"a 'target' section with 'protein_sequence' or 'structure_path'."
             )
         return self
 

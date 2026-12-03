@@ -42,8 +42,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
-
 from interaction_profiler.io.batch_input import MoleculeInput
 from interaction_profiler.schemas import (
     BatchProvenance,
@@ -51,6 +49,7 @@ from interaction_profiler.schemas import (
     MoleculeResult,
     detect_tool_versions,
 )
+from pydantic import BaseModel, ConfigDict, Field
 
 logger = logging.getLogger("interaction_profiler.service")
 

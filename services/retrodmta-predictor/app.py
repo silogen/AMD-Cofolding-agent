@@ -26,7 +26,6 @@ import pandas as pd
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-
 from retrodmta_predictor import core as P
 
 
@@ -164,6 +163,7 @@ def create_app():
 
 def main() -> None:
     import os
+
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8085")))
 

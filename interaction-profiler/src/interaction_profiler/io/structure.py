@@ -69,7 +69,14 @@ COFACTORS: frozenset[str] = frozenset({
 })
 
 MIN_LIGAND_HEAVY_ATOMS = 6
+# Smaller groups count only when they are the whole of their chain.
+MIN_LONE_LIGAND_HEAVY_ATOMS = 2
 MAX_LIGAND_HEAVY_ATOMS = 200  # small molecule guardrail
+# A modified residue inside a chain (PTR, SEP, KCX ...) is part of the
+# receptor; only one this large (Trp has 14) carries a fused ligand, e.g.
+# a covalent inhibitor deposited as one residue with its cysteine (CY0).
+MIN_ADDUCT_HEAVY_ATOMS = 20
+PEPTIDE_BOND_MAX = 1.75
 
 PROTEIN_BACKBONE = frozenset({"N", "CA", "C", "O", "OXT", "H", "HA", "HN"})
 # nucleic backbone: phosphate + sugar
@@ -85,6 +92,9 @@ class LigandSelection:
     resname: str
     resnum: int
     n_heavy: int
+    # Peptide-bonded to its neighbours in the chain: a modified residue that
+    # carries the ligand rather than a separate HETATM group.
+    in_polymer: bool = False
 
 
 def _resname(res: Any) -> str:
@@ -209,8 +219,61 @@ class LoadedStructure:
             out_of_range = heavy < MIN_LIGAND_HEAVY_ATOMS or heavy > MAX_LIGAND_HEAVY_ATOMS
             if out_of_range and auto:
                 continue
-            out.append(LigandSelection(chain=ch, resname=rn, resnum=int(res.resid), n_heavy=heavy))
+            in_polymer = rn not in STANDARD_AA and self._peptide_linked(res)
+            if in_polymer and auto and heavy < MIN_ADDUCT_HEAVY_ATOMS:
+                continue
+            out.append(LigandSelection(chain=ch, resname=rn, resnum=int(res.resid), n_heavy=heavy,
+                                       in_polymer=in_polymer))
+        if not out and not (want_res or want_chain or kw):
+            out = self._lone_small_ligands()
         return self._rank_by_contacts(out)
+
+    def has_hetero_groups(self) -> bool:
+        """True when anything other than standard residues, nucleotides and water is present."""
+        return any(
+            _resname(res) not in STANDARD_AA and _resname(res) not in NUCLEIC and _resname(res) not in WATER
+            for res in self.u.residues
+        )
+
+    def _lone_small_ligands(self) -> list[LigandSelection]:
+        """Groups below the size floor that are alone in their own chain.
+
+        A cofold of a small fragment (Boltz writes it as one residue in its
+        own chain) is the ligand however few atoms it has; an ion or buffer
+        next to a protein never is.
+        """
+        by_chain: dict[str, list[Any]] = {}
+        for res in self.u.residues:
+            by_chain.setdefault(_chain_of(res), []).append(res)
+        out: list[LigandSelection] = []
+        for ch, residues in by_chain.items():
+            if not ch or len(residues) != 1:
+                continue
+            res = residues[0]
+            rn = _resname(res)
+            if rn in STANDARD_AA or rn in NUCLEIC or rn in WATER or rn in METALS or rn in SKIP_LIGAND or rn in COFACTORS:
+                continue
+            heavy = sum(1 for a in res.atoms if (getattr(a, "element", "") or "").upper() != "H"
+                        and not (getattr(a, "name", "") or "").upper().startswith("H"))
+            if MIN_LONE_LIGAND_HEAVY_ATOMS <= heavy < MIN_LIGAND_HEAVY_ATOMS:
+                out.append(LigandSelection(chain=ch, resname=rn, resnum=int(res.resid), n_heavy=heavy))
+        return out
+
+    def _peptide_linked(self, res: Any) -> bool:
+        """True when *res* has a backbone peptide-bonded to another residue."""
+        atoms = res.atoms
+        own_n = atoms.select_atoms("name N")
+        own_c = atoms.select_atoms("name C")
+        if not own_n.n_atoms or not own_c.n_atoms or not atoms.select_atoms("name CA").n_atoms:
+            return False
+        try:
+            partners = self.u.select_atoms(
+                f"(name C and around {PEPTIDE_BOND_MAX} group n) or (name N and around {PEPTIDE_BOND_MAX} group c)",
+                n=own_n, c=own_c,
+            )
+        except Exception:
+            return False
+        return bool((partners - atoms).n_atoms)
 
     def _rank_by_contacts(self, sels: list[LigandSelection]) -> list[LigandSelection]:
         """Sort ligand candidates best-first.
@@ -227,8 +290,10 @@ class LoadedStructure:
         scored: list[tuple[int, int, int, LigandSelection]] = []
         for s in sels:
             ref = f"resname {s.resname} and resid {s.resnum}"
+            # The chain neighbours of a fused residue touch it through the peptide bonds.
+            neighbours = f" and not resid {s.resnum - 1} {s.resnum + 1}" if s.in_polymer else ""
             try:
-                n_contacts = int(self.u.select_atoms(f"(protein or nucleic) and around 4.5 ({ref})").n_atoms)
+                n_contacts = int(self.u.select_atoms(f"(protein or nucleic){neighbours} and around 4.5 ({ref})").n_atoms)
             except Exception:
                 n_contacts = 0
             try:

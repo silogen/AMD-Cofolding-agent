@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -31,8 +32,10 @@ from reinvent4_agent.backends import (
     ChatResult,
     EndpointError,
     LLMBackend,
+    ModelChoice,
     ToolCall,
     ToolResult,
+    TransientEndpointError,
     connection_failure_report,
     empty_response_report,
     rejected_request_report,
@@ -58,6 +61,11 @@ _REASONING_MODEL_RE = re.compile(
 #: model is easily consumed by reasoning alone, which truncates the turn
 #: before a single visible token is produced.
 MIN_REASONING_TOKEN_CAP = 32768
+
+#: Seconds to wait for one reply.  The SDK default (10 minutes, then retry)
+#: suits hosted APIs; a local reasoning model writing tens of thousands of
+#: tokens can need longer, and every retry starts the reply from scratch.
+REQUEST_TIMEOUT = float(os.environ.get("REINVENT4_AGENT_REQUEST_TIMEOUT") or 3600)
 
 _DEPLOYMENTS_PATH = "/openai/deployments/"
 
@@ -98,6 +106,11 @@ class OpenAIBackend(LLMBackend):
         models take their token cap as ``max_completion_tokens`` whether
         or not this is set, and that cap has to cover the reasoning
         tokens too — see :data:`MIN_REASONING_TOKEN_CAP`.
+    model_choice:
+        Called before every request for the model to address and what it
+        needs sent with it, for an endpoint whose model can change under
+        a running conversation.  Ignored on the Azure deployments route,
+        where the model is part of the URL the client was built with.
     system_prompt:
         System prompt for the conversation.
     """
@@ -112,9 +125,11 @@ class OpenAIBackend(LLMBackend):
         api_version: str | None = None,
         verify_ssl: bool = True,
         reasoning_effort: str | None = None,
+        model_choice: Callable[[], ModelChoice] | None = None,
         system_prompt: str,
     ) -> None:
-        self.model = model
+        self._model_choice = model_choice
+        self._choice = ModelChoice(model=model)
         self.reasoning_effort = reasoning_effort
         self._verify_ssl = verify_ssl
         # gpt-5 and the o-series reject max_tokens, so send the parameter
@@ -133,7 +148,7 @@ class OpenAIBackend(LLMBackend):
             default_headers["Ocp-Apim-Subscription-Key"] = gateway_key
             default_headers["user"] = _get_username()
 
-        kwargs: dict[str, Any] = {}
+        kwargs: dict[str, Any] = {"timeout": REQUEST_TIMEOUT}
         if default_headers:
             kwargs["default_headers"] = default_headers
         if not verify_ssl:
@@ -174,6 +189,26 @@ class OpenAIBackend(LLMBackend):
             {"role": "system", "content": system_prompt},
         ]
 
+    @property
+    def model(self) -> str:
+        """The model this backend is addressing, as of its last request."""
+        return self._choice.model
+
+    def _resolve_model(self) -> ModelChoice:
+        """The model for the request about to be sent.
+
+        The conversation is kept here and the model is chosen outside, so a
+        model swapped between two turns continues the same history.  A chooser
+        that fails leaves the last choice standing rather than the turn.
+        """
+        if self._model_choice is None or self.api_version:
+            return self._choice
+        try:
+            self._choice = self._model_choice()
+        except Exception:
+            logger.warning("Could not read the current model; keeping %s", self._choice.model)
+        return self._choice
+
     # ------------------------------------------------------------------
     # LLMBackend interface
     # ------------------------------------------------------------------
@@ -185,13 +220,16 @@ class OpenAIBackend(LLMBackend):
     ) -> ChatResult:
         self.repair_dangling_tool_use()
         openai_tools = self._convert_tools(tools)
+        choice = self._resolve_model()
 
         kwargs: dict[str, Any] = {
-            "model": self.model,
+            "model": choice.model,
             "messages": self._messages,
             self._token_param: self._token_cap(max_tokens),
         }
-        if self.reasoning_effort:
+        if choice.extra_body:
+            kwargs["extra_body"] = dict(choice.extra_body)
+        if self.reasoning_effort and choice.supports_reasoning_effort:
             kwargs["reasoning_effort"] = self.reasoning_effort
         if openai_tools:
             kwargs["tools"] = openai_tools
@@ -283,7 +321,7 @@ class OpenAIBackend(LLMBackend):
         return ChatResult(
             text=message.content,
             tool_calls=tool_calls,
-            thinking=None,
+            thinking=_reasoning_text(message),
             needs_tool_response=needs_tool,
             input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
             output_tokens=output_tokens,
@@ -357,7 +395,8 @@ class OpenAIBackend(LLMBackend):
         try:
             return self.client.chat.completions.create(**kwargs)
         except openai.APIConnectionError as exc:
-            raise EndpointError(
+            # Also covers APITimeoutError, which the SDK derives from it.
+            raise TransientEndpointError(
                 connection_failure_report(
                     exc,
                     self._endpoint_label(),
@@ -559,7 +598,24 @@ def _message_to_dict(message: ChatCompletionMessage) -> dict[str, Any]:
             }
             for tc in message.tool_calls
         ]
+    reasoning = _reasoning_text(message)
+    if reasoning:
+        # Chat templates with preserved thinking (Qwen3.x) read it back from here.
+        d["reasoning_content"] = reasoning
     return d
+
+
+def _reasoning_text(message: ChatCompletionMessage) -> str | None:
+    """Visible reasoning from an OpenAI-compatible server, if it sent any.
+
+    vLLM and SGLang return it outside the OpenAI schema, as ``reasoning``
+    or ``reasoning_content``; api.openai.com never does.
+    """
+    extra = getattr(message, "model_extra", None) or {}
+    text = extra.get("reasoning") or extra.get("reasoning_content")
+    if not isinstance(text, str):
+        return None
+    return text.strip() or None
 
 
 def _get_username() -> str:

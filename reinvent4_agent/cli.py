@@ -256,6 +256,7 @@ async def run_agent(args: argparse.Namespace) -> None:
     """Main async entry point: connect to MCP server, run chat loop."""
     from reinvent4_agent.agent import Agent
     from reinvent4_agent.backends import create_backend
+    from reinvent4_agent.coordinator import REVIEWER_READ_ONLY_TOOLS
     from reinvent4_agent.display import (
         RichEventHandler,
         console,
@@ -263,7 +264,6 @@ async def run_agent(args: argparse.Namespace) -> None:
         print_status,
         print_welcome,
     )
-    from reinvent4_agent.coordinator import REVIEWER_READ_ONLY_TOOLS
     from reinvent4_agent.mcp_client import MCPClient
     from reinvent4_agent.system_prompt import (
         REVIEWER_SYSTEM_PROMPT,

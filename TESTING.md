@@ -1,3 +1,8 @@
+<!--
+Copyright Advanced Micro Devices, Inc.
+SPDX-License-Identifier: MIT
+-->
+
 # Testing Guide
 
 This document lists all tests that can be run against the current codebase (Phases 1, 2, 3, 4, and 5a). Tests are organized into three tiers: unit tests that need no external dependencies, integration tests that require REINVENT4, and end-to-end tests that verify the full agent stack.
@@ -563,6 +568,28 @@ Tests for Phase 4: background job manager, TOML config generation, score traject
 |---|------|------------------|---------|
 | 251 | CSV with components | Per-component transformed + raw scores in output | `pytest tests/test_optimization.py::TestGetTopCandidatesComponentBreakdown -v` |
 | 252 | CSV without raw columns | Transformed scores only, no raw key | same class |
+
+### Public Snapshot Sync (`tests/test_public_sync.py`, needs `git`, internal tree only)
+
+Each test builds a throwaway source repository and a bare target repository.
+
+| # | Test | What it verifies | Command |
+|---|------|------------------|---------|
+| 253 | Dry run | Target tip unchanged | `pytest tests/test_public_sync.py::test_dry_run_leaves_the_target_untouched -v` |
+| 254 | Push | One commit on the current tip, excluded paths absent | `pytest tests/test_public_sync.py::test_push_adds_one_filtered_commit_on_the_current_tip -v` |
+| 255 | History and identity | No source commit reachable in the target, bot author | `pytest tests/test_public_sync.py::test_no_source_history_or_identity_is_published -v` |
+| 256 | Unchanged tree | Second run publishes nothing | `pytest tests/test_public_sync.py::test_second_run_with_the_same_tree_publishes_nothing -v` |
+| 257 | Excluded-only change | Nothing published | `pytest tests/test_public_sync.py::test_a_change_in_an_excluded_path_alone_publishes_nothing -v` |
+| 258 | Deny list | A hit in content or in a path stops the push | `pytest tests/test_public_sync.py -k deny_list -v` |
+| 259 | Exclude list | Covers `.github` and the site-specific directory | `pytest tests/test_public_sync.py::test_the_real_excludes_cover_what_the_public_tree_must_not_carry -v` |
+
+### Public Promotion Gate (`tests/test_public_sync.py`)
+
+| # | Test | What it verifies | Command |
+|---|------|------------------|---------|
+| 260 | Check only | A clean tree passes without a target; a hit exits 1; an empty deny list exits 2 | `pytest tests/test_public_sync.py -k check_only -v` |
+| 261 | Promotion source | A head on `main` passes; a head with a commit not on `main` is refused | `pytest tests/test_public_sync.py -k head -v` |
+| 262 | Deny-list terms | The shipped patterns block the internal names and ticket IDs, including `_`-joined forms, and spare words like "illumination" | `pytest tests/test_public_sync.py -k real_deny_list -v` |
 
 ### Run All Unit Tests
 

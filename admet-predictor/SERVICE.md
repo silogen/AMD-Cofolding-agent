@@ -1,3 +1,8 @@
+<!--
+Copyright Advanced Micro Devices, Inc.
+SPDX-License-Identifier: MIT
+-->
+
 # admet-predictor — REST service
 
 HTTP service for consensus ADMET prediction (7 endpoints) with a double applicability domain.

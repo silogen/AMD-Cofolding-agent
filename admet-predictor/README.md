@@ -1,3 +1,8 @@
+<!--
+Copyright Advanced Micro Devices, Inc.
+SPDX-License-Identifier: MIT
+-->
+
 # admet-predictor
 
 Consensus **ADMET** prediction over 7 physicochemical / ADME endpoints, with a double
@@ -21,9 +26,6 @@ model details, and performance.
 endpoint — see [SERVICE.md](SERVICE.md)) and an **agent analysis service** (`POST /predict`
 for the full per-endpoint records). It follows the boltz2/posebusters convention: a single
 FastAPI app in [../services/admet-predictor/app.py](../services/admet-predictor/app.py).
-
-> Layout + `/score` scorer contract follow the PR #121 review; per-comment original-vs-new
-> corrections are in [../interaction-profiler/REVIEW_RESPONSE.md](../interaction-profiler/REVIEW_RESPONSE.md).
 
 ## Install
 

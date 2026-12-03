@@ -1,0 +1,21 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Baseline lint rules for the repo. Packages with their own [tool.ruff] section --
+# currently interaction-profiler -- keep their stricter settings; ruff resolves the
+# nearest config per file.
+#
+# The rule set is listed explicitly rather than relying on ruff's built-in defaults,
+# which grew from 59 rules to 407 between 0.15 and 0.17. Inheriting defaults would let
+# a ruff release change what CI rejects without anyone touching this repo.
+
+target-version = "py310"
+
+[lint]
+select = [
+    "E4",  # pycodestyle: imports
+    "E7",  # pycodestyle: statements
+    "E9",  # pycodestyle: runtime errors
+    "F",   # pyflakes
+    "I",   # isort: import ordering
+]

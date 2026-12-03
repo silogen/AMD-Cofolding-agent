@@ -21,7 +21,6 @@ import pytest
 from reinvent4_mcp.ttp.schema import TTP
 from reinvent4_mcp.ttp.store import TTPStore
 
-
 # ---------------------------------------------------------------------------
 # Test TTP fixtures
 # ---------------------------------------------------------------------------

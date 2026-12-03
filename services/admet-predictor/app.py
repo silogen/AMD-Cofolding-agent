@@ -23,11 +23,10 @@ from contextlib import asynccontextmanager
 from typing import Any, Optional
 
 import pandas as pd
+from admet_predictor import core as P
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-
-from admet_predictor import core as P
 
 
 class PredictRequest(BaseModel):
@@ -134,6 +133,7 @@ def create_app():
 
 def main() -> None:
     import os
+
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8084")))
 

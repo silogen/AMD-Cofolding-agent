@@ -10,11 +10,13 @@ available components/models, and (in later phases) running RL optimization.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import sys
-from typing import Any, Annotated
+from typing import Annotated, Any, Callable
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
@@ -34,11 +36,32 @@ mcp = FastMCP(
 )
 
 
+def tool() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Register a tool that runs in a worker thread.
+
+    FastMCP calls synchronous tools on its event loop, so one long call
+    (cofolding takes minutes) would hold up every other request, including
+    the UI's job and results polling. The function itself stays synchronous.
+    """
+
+    register = mcp.tool()
+
+    def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+
+        register(run)
+        return fn
+
+    return decorate
+
+
 # ---------------------------------------------------------------------------
 # Tool: list_scoring_components
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def list_scoring_components() -> str:
     """List all available native REINVENT4 scoring components.
 
@@ -60,7 +83,7 @@ def list_scoring_components() -> str:
 # Tool: list_available_models
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def list_available_models() -> str:
     """List all registered generative model priors and their availability.
 
@@ -79,7 +102,7 @@ def list_available_models() -> str:
 # Tool: list_transforms
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def list_transforms() -> str:
     """List all available score transform types and their parameters.
 
@@ -97,7 +120,7 @@ def list_transforms() -> str:
 # Tool: list_external_services
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def list_external_services() -> str:
     """Check health and capabilities of configured external services.
 
@@ -122,7 +145,7 @@ def list_external_services() -> str:
 # Tool: predict_admet
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def predict_admet(
     smiles: Annotated[
         list[str],
@@ -159,7 +182,7 @@ def predict_admet(
 # Tool: predict_retrodmta
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def predict_retrodmta(
     smiles: Annotated[
         list[str],
@@ -205,7 +228,7 @@ def predict_retrodmta(
 # Tool: profile_interactions
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def profile_interactions(
     smiles: Annotated[
         list[str] | None,
@@ -252,7 +275,7 @@ def profile_interactions(
 # Tool: score_molecules
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def score_molecules(
     smiles: Annotated[
         list[str],
@@ -344,7 +367,7 @@ def score_molecules(
 # Tool: create_ttp
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def create_ttp(
     ttp: Annotated[
         dict[str, Any],
@@ -369,6 +392,17 @@ def create_ttp(
                 "  'component' must be one of: QED, MolecularWeight, HBondDonors,\n"
                 "  HBondAcceptors, SlogP, NumRotBond.\n"
                 "\n"
+                "target structure (what Boltz folds, plus context):\n"
+                "  {protein_sequence?, structure_path?, structure_chain?,\n"
+                "   pdb_id?, msa_path?, templates?, protein_pdb_path?}\n"
+                "  Exactly one of 'protein_sequence' (amino acids, preferably the\n"
+                "  construct or domain) and 'structure_path' (a .cif/.pdb on the\n"
+                "  shared volume, whose chain 'structure_chain' is read for its\n"
+                "  deposited construct). 'msa_path' is a .a3m matching that\n"
+                "  sequence. 'templates' is [{path, chain_id, force?, threshold?}]\n"
+                "  and biases the cofold towards cleaned single-chain files that\n"
+                "  already exist. 'pdb_id' is provenance only; no service reads it.\n"
+                "\n"
                 "scoring structure:\n"
                 "  {aggregation?: 'geometric_mean'|'arithmetic_mean',\n"
                 "   objectives: [{name, type, component?, weight?, transform?,\n"
@@ -377,7 +411,10 @@ def create_ttp(
                 "  Native objectives require 'component' (REINVENT4 class name).\n"
                 "  Native objectives may include 'params' (dict) for component-\n"
                 "  specific settings (e.g. reference SMILES for TanimotoSimilarity).\n"
-                "  External objectives require 'service' and 'service_url'.\n"
+                "  External objectives require 'service' (e.g. 'boltz', 'admet')\n"
+                "  and its selector in 'service_params'. Do NOT set 'service_url':\n"
+                "  the server resolves the host and port, and a hand-written URL\n"
+                "  silently misroutes the objective.\n"
                 "\n"
                 "constraints structure (list of objects):\n"
                 "  [{type: 'custom_alerts', smarts: ['[pattern]', ...]}, ...]\n"
@@ -441,7 +478,7 @@ def create_ttp(
 # Tool: update_ttp
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def update_ttp(
     ttp_id: Annotated[
         str,
@@ -494,7 +531,7 @@ def update_ttp(
 # Tool: get_ttp
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def get_ttp(
     ttp_id: Annotated[
         str,
@@ -527,7 +564,7 @@ def get_ttp(
 # Tool: list_ttps
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def list_ttps() -> str:
     """List all stored TTPs with summary metadata.
 
@@ -544,7 +581,7 @@ def list_ttps() -> str:
 # Tool: delete_ttp
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def delete_ttp(
     ttp_id: Annotated[
         str,
@@ -565,7 +602,7 @@ def delete_ttp(
 # Tool: run_optimization
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def run_optimization(
     ttp_id: Annotated[
         str | None,
@@ -639,8 +676,9 @@ def run_optimization(
             default=None,
             description=(
                 "List of SMILES strings used as input seeds for Mol2Mol "
-                "priors. Required when model is a Mol2Mol variant "
-                "(e.g. '.m2m_medium'). Ignored for "
+                "priors, one SMILES per list item, copied exactly as given "
+                "(never joined into one string). Required when model is a "
+                "Mol2Mol variant (e.g. '.m2m_medium'). Ignored for "
                 "Reinvent priors."
             ),
         ),
@@ -687,7 +725,7 @@ def run_optimization(
 # Tool: get_optimization_status
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def get_optimization_status(
     job_id: Annotated[
         str,
@@ -732,7 +770,7 @@ def get_optimization_status(
 # Tool: stop_optimization
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def stop_optimization(
     job_id: Annotated[
         str,
@@ -757,7 +795,7 @@ def stop_optimization(
 # Tool: run_transfer_learning
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def run_transfer_learning(
     model: Annotated[
         str,
@@ -877,7 +915,7 @@ def run_transfer_learning(
 # Tool: get_top_candidates
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def get_top_candidates(
     job_id: Annotated[
         str | None,
@@ -925,7 +963,7 @@ def get_top_candidates(
 # Tool: read_results
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def read_results(
     csv_path: Annotated[
         str,
@@ -949,7 +987,7 @@ def read_results(
 # Tool: get_job_alerts
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def get_job_alerts() -> str:
     """Check all running jobs for problems that may need intervention.
 
@@ -970,7 +1008,7 @@ def get_job_alerts() -> str:
 # Tool: list_jobs
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def list_jobs() -> str:
     """List all tracked optimization jobs with their current status.
 
@@ -989,7 +1027,7 @@ def list_jobs() -> str:
 # Tool: list_shared_assets
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def list_shared_assets() -> str:
     """List usable files on the shared volume (structures, MSAs, cofold outputs).
 
@@ -1009,10 +1047,110 @@ def list_shared_assets() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Tool: prepare_structure
+# ---------------------------------------------------------------------------
+
+@tool()
+def prepare_structure(
+    pdb_id: Annotated[
+        str | None,
+        Field(
+            description=(
+                "PDB entry to fetch onto the shared volume (e.g. '4ZC9'); "
+                "already-fetched entries are reused."
+            ),
+        ),
+    ] = None,
+    path: Annotated[
+        str | None,
+        Field(
+            description=(
+                "A structure already on the shared volume, instead of pdb_id; "
+                "the /shared-relative path from list_shared_assets."
+            ),
+        ),
+    ] = None,
+    chain: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Author chain id to report in full and to build the template "
+                "from; needed when the file holds several proteins."
+            ),
+        ),
+    ] = None,
+    template: Annotated[
+        bool,
+        Field(
+            description=(
+                "Also write the cleaned single-chain mmCIF to use as a "
+                "Boltz-2 template."
+            ),
+        ),
+    ] = False,
+) -> str:
+    """Put a structure to work: fetch a PDB entry, read its chains, make a template.
+
+    This is the only way to get a file onto the shared volume, so use it instead
+    of asking the user to upload one. Three steps, in this order:
+    1. ``pdb_id`` downloads the entry's mmCIF (or ``path`` names one already
+       there) and reports every protein ``chains`` entry with its length.
+    2. ``chain`` returns that chain's sequence. Set TTP ``target.structure_path``
+       to the returned path and ``target.structure_chain`` to the chain to fold
+       exactly what the file holds, instead of pasting ``protein_sequence``.
+    3. ``template`` writes the cleaned single-chain mmCIF Boltz-2 templates
+       against and returns a ready ``target.templates`` entry; add
+       ``force``/``threshold`` to hold the cofold near it.
+    Returns an error, never a guess, when the entry or the chain does not exist.
+    """
+
+    from reinvent4_mcp.tools.structures import prepare_structure as _impl
+
+    return json.dumps(_impl(pdb_id=pdb_id, path=path, chain=chain, template=template), indent=2, default=_json_default)
+
+
+# ---------------------------------------------------------------------------
+# Tool: read_molecules
+# ---------------------------------------------------------------------------
+
+@tool()
+def read_molecules(
+    path: Annotated[
+        str,
+        Field(
+            description=(
+                "A .smi, .smiles, .csv, .sdf or .mol file on the shared "
+                "volume, as a /shared-relative path."
+            ),
+        ),
+    ],
+    limit: Annotated[
+        int,
+        Field(
+            default=2000,
+            description="Most molecules to return; the file's total is reported either way.",
+        ),
+    ] = 2000,
+) -> str:
+    """Read the molecules of a file on the shared volume as SMILES.
+
+    Use it when the user points at a file of compounds -- a series to optimise,
+    a set to score -- instead of asking them to paste the SMILES. A CSV is read
+    from its SMILES column, an SD file through RDKit. Returns ``smiles`` (ready
+    for ``seed_smiles``, ``score_molecules`` or ``predict_admet``), the file's
+    ``count``, and how many records were ``unreadable``.
+    """
+
+    from reinvent4_mcp.tools.structures import read_molecules as _impl
+
+    return json.dumps(_impl(path, limit), indent=2, default=_json_default)
+
+
+# ---------------------------------------------------------------------------
 # Tool: fetch_target_info
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def fetch_target_info(
     query: Annotated[
         str,
@@ -1023,27 +1161,39 @@ def fetch_target_info(
             ),
         ),
     ],
+    pdb_ids: Annotated[
+        list[str] | None,
+        Field(
+            description=(
+                "PDB entries whose crystallised construct to report; by "
+                "default the top-ranked entries."
+            ),
+        ),
+    ] = None,
 ) -> str:
-    """Look up a protein target on UniProt (canonical sequence, PDBs, function).
+    """Look up a protein target on UniProt (sequence, PDB constructs, function).
 
     Use this whenever a target is named but no sequence is provided, instead of
     recalling a sequence from memory. Returns the primary accession, protein/
-    gene names, organism, the canonical amino-acid sequence (drop straight into
-    a TTP ``target.protein_sequence``), a short function summary, and candidate
-    PDB IDs. On network failure it returns an error and does NOT fabricate a
-    sequence.
+    gene names, organism, the FULL-LENGTH canonical sequence
+    (``sequence_kind: "full_length"``), a short function summary, PDB entries
+    ranked best first with the UniProt range each covers, and ``constructs``:
+    the crystallised sequence of the top entries. Cofold a construct (or a
+    domain range) by default, not the full-length sequence, which is many times
+    slower; use full length only when the user asks for it. On network failure
+    it returns an error and does NOT fabricate a sequence.
     """
 
     from reinvent4_mcp.tools.uniprot import fetch_target_info as _impl
 
-    return json.dumps(_impl(query), indent=2, default=_json_default)
+    return json.dumps(_impl(query, pdb_ids), indent=2, default=_json_default)
 
 
 # ---------------------------------------------------------------------------
 # Tool: fetch_compound
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@tool()
 def fetch_compound(
     name: Annotated[
         str,

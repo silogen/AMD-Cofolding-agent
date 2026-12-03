@@ -1,3 +1,8 @@
+<!--
+Copyright Advanced Micro Devices, Inc.
+SPDX-License-Identifier: MIT
+-->
+
 # ROADMAP — interaction-profiler
 
 This file carries the long-term direction for `interaction-profiler`.

@@ -1,3 +1,8 @@
+<!--
+Copyright Advanced Micro Devices, Inc.
+SPDX-License-Identifier: MIT
+-->
+
 # Drug Discovery Agentic Platform
 
 An LLM-powered drug design assistant built on [REINVENT4](https://github.com/MolecularAI/REINVENT4). A CLI agent (`dd-agent`) connects to a Drug Discovery MCP server (`dd-mcp`) that wraps REINVENT4's scoring engine, exposing molecular scoring, RL optimization, and Therapeutic Target Profile (TTP) management as LLM-callable tools, plus five containerized scoring services for structure- and property-based evaluation.
@@ -5,6 +10,8 @@ An LLM-powered drug design assistant built on [REINVENT4](https://github.com/Mol
 By default the agent runs as **two collaborating agents** — a Driver that does the work and an independent read-only Reviewer that vets it. This can be toggled off to run a single agent.
 
 The stack runs either under **Docker Compose** or, on clusters with no Docker daemon, under **Apptainer/Singularity** (AMD ROCm and NVIDIA CUDA image variants).
+
+**With the browser UI:** follow [services/ui/README.md](services/ui/README.md).
 
 ## Architecture
 
@@ -96,13 +103,14 @@ dd_agentic/
 │   │   ├── store.py                # JSON file persistence + version history
 │   │   └── mapper.py               # TTP -> REINVENT4 scorer config translation
 │   └── pyproject.toml
-├── reinvent4_agent/                # CLI agent package (dd-agent, dd-coscientist)
+├── reinvent4_agent/                # CLI agent package (dd-agent, dd-coscientist, dd-web)
 │   ├── cli.py                      # Entry points, arg parsing, interactive loop, /review
 │   ├── agent.py                    # Agentic loop, tool scoping, background job monitoring
 │   ├── coordinator.py              # Driver <-> Reviewer handoff protocol + campaign monitor
 │   ├── system_prompt.py            # MEDCHEM_KNOWLEDGE + Driver / Reviewer system prompts
 │   ├── mcp_client.py               # MCP stdio client wrapper
 │   ├── display.py                  # Rich formatting with per-agent attribution
+│   ├── web/                        # Web gateway (dd-web): HTTP + WebSocket for the UI
 │   ├── backends/
 │   │   ├── anthropic_backend.py
 │   │   └── openai_backend.py
@@ -120,6 +128,7 @@ dd_agentic/
 │   ├── admet-predictor/            # ADMET REST wrapper     (Dockerfile, app.py)
 │   ├── retrodmta-predictor/        # RetroDMTA REST wrapper (Dockerfile, app.py)
 │   ├── interaction-profiler/       # Interaction wrapper    (Dockerfile, app.py)
+│   ├── ui/                         # Web UI: React app + nginx (see services/ui/README.md)
 │   ├── singularity/                # Apptainer stack -- no Docker daemon needed
 │   │   ├── README.md               # Full Apptainer guide
 │   │   ├── dd-agent.def            # GPU images, vendor-templated via build args
@@ -136,7 +145,7 @@ dd_agentic/
 │       ├── run_interactive.sh      # Agent-only interactive Docker run
 │       ├── agent.sbatch            # Batch job submission
 │       └── setup.sh                # Bare-metal venv install (no containers)
-├── docker-compose.yml              # 6-service compose stack
+├── docker-compose.yml              # 6-service compose stack (+ optional web UI)
 ├── reinvent4_mcp_config.yaml       # Process config (service URLs, RL defaults, storage paths)
 ├── TESTING.md                      # Manual and scripted test scenarios
 ├── tests/                          # ~316 unit tests (REINVENT4 imports mocked, no GPU needed)
@@ -147,6 +156,7 @@ dd_agentic/
 │   ├── test_posebusters_wrapper.py # PoseBusters FastAPI app
 │   ├── test_external_scoring.py    # ExternalRESTScorer + pipeline integration
 │   ├── test_agent_tool_repair.py   # Orphaned tool-call repair in the agent loop
+│   ├── test_web_artifacts.py       # Web UI tool-result classifier + artifact path safety
 │   └── conftest.py
 │
 │  # --- Gitignored: restore manually before building ---
@@ -171,6 +181,11 @@ cd dd_agentic
 git clone https://github.com/MolecularAI/REINVENT4.git   # native scoring + RL
 git clone https://github.com/jwohlwend/boltz.git boltz2   # cofolding + affinity
 git clone https://github.com/maabuu/posebusters.git       # pose validation
+
+# The versions the images are tested with
+git -C REINVENT4 checkout -q 3cf206e
+git -C boltz2 checkout -q b1ebfc4
+git -C posebusters checkout -q 5fa994f
 ```
 
 The ADMET and RetroDMTA services need trained model weights, distributed as a separate archive rather than in git. Unzip it so that `models/admet/` and `models/retrodmta/` exist — the Dockerfiles bake them into the images at build time:
@@ -178,6 +193,8 @@ The ADMET and RetroDMTA services need trained model weights, distributed as a se
 ```bash
 unzip dd_agentic_models.zip          # provides ./models/
 ```
+
+The same archive is published as the data-only image `docker.io/silogen/cofolding-models:<VERSION>` ([`.github/README.md`](.github/README.md)). `<VERSION>` is the release tag `models-<VERSION>` without its prefix.
 
 ### 2. Sync the project to the cluster
 
@@ -386,6 +403,21 @@ Everything the stack writes lands under `${DATA_DIR:-./data}` on the host, so st
 | `data/tb_logs` | `/data/reinvent4_mcp/tb_logs` | TensorBoard logs |
 | `data/agent_logs` | `/logs` | Agent session `.log` + `.jsonl` transcripts |
 | `boltz_cache` (named volume) | `/cache` | Boltz2 model weights |
+
+### Web UI
+
+A browser UI is available as an option. It shows the chat next to a 3D
+viewer for cofolded structures, 2D drawings of molecules and sortable tables
+of predictions. It runs in two more containers, `dd-web` (the agent behind
+HTTP and WebSocket) and `ui` (nginx), in the `ui` Compose profile:
+
+```bash
+docker compose --profile ui up -d dd-web ui
+ssh -J <login-node> -L 8080:localhost:8080 <compute-node>   # on your machine
+```
+
+Then open <http://localhost:8080>. See [services/ui/README.md](services/ui/README.md)
+for UI development and for running it on a Slurm cluster.
 
 ---
 

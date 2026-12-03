@@ -1,3 +1,8 @@
+<!--
+Copyright Advanced Micro Devices, Inc.
+SPDX-License-Identifier: MIT
+-->
+
 # retrodmta-predictor — REST service
 
 HTTP service for per-target, per-temporal-window RetroDMTA project-endpoint prediction. An

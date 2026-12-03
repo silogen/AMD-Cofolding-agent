@@ -1,3 +1,8 @@
+<!--
+Copyright Advanced Micro Devices, Inc.
+SPDX-License-Identifier: MIT
+-->
+
 # retrodmta-predictor
 
 Per-target, per-temporal-window **project-endpoint** prediction (RetroDMTA). Companion to
@@ -26,9 +31,6 @@ Models load once per `(target, window)` and stay resident (LRU cache). No applic
 endpoint — see [SERVICE.md](SERVICE.md)) and an **agent analysis service** (`POST /predict`).
 Single FastAPI app in [../services/retrodmta-predictor/app.py](../services/retrodmta-predictor/app.py)
 (boltz2/posebusters convention).
-
-> Layout + `/score` scorer contract follow the PR #121 review; per-comment original-vs-new
-> corrections are in [../interaction-profiler/REVIEW_RESPONSE.md](../interaction-profiler/REVIEW_RESPONSE.md).
 
 ## Install
 

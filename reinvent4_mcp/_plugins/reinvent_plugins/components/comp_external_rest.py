@@ -31,7 +31,6 @@ import numpy as np
 import requests
 from pydantic import ConfigDict
 from pydantic.dataclasses import dataclass
-
 from reinvent_plugins.components.add_tag import add_tag
 from reinvent_plugins.components.component_results import ComponentResults
 
@@ -303,4 +302,9 @@ class ExternalRESTScorer:
             } or None
         else:
             metadata = None
+        # Structure producers (Boltz) return one path per molecule, in input
+        # order; carried as metadata, the path stays with its molecule.
+        structures = (self.last_artifacts or {}).get("structures")
+        if isinstance(structures, list) and len(structures) == len(scores):
+            metadata = {**(metadata or {}), "structure_path": structures}
         return ComponentResults(scores=[scores], metadata=metadata)

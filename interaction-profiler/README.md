@@ -1,3 +1,8 @@
+<!--
+Copyright Advanced Micro Devices, Inc.
+SPDX-License-Identifier: MIT
+-->
+
 # interaction-profiler
 
 A batch tool that profiles small molecules and their complexes and emits,

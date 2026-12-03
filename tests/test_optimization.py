@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -42,7 +42,6 @@ from reinvent4_mcp.jobs.toml_generator import (
     generate_tl_toml,
     resolve_model_path,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -959,8 +958,9 @@ class TestJobManagerLifecycle:
         assert "max_steps = 50" in toml_content
 
     def test_max_concurrent_jobs_enforced(self, manager, tmp_path):
-        """Cannot exceed max_concurrent_jobs."""
+        """Beyond max_concurrent_jobs a launch is queued, not refused."""
         with patch.object(manager, "_start_process"):
+            running_ids = []
             for i in range(manager._config.jobs.max_concurrent_jobs):
                 result = manager.create_and_start(
                     ttp_id=f"ttp-{i}",
@@ -969,8 +969,8 @@ class TestJobManagerLifecycle:
                     model="/model/prior.model",
                 )
                 assert "error" not in result
-                # _start_process is mocked, so manually set state to RUNNING
-                manager._jobs[result["job_id"]].state = JobState.RUNNING
+                assert result["state"] == "running"
+                running_ids.append(result["job_id"])
 
             result = manager.create_and_start(
                 ttp_id="ttp-excess",
@@ -978,8 +978,180 @@ class TestJobManagerLifecycle:
                 scorer_config=MINIMAL_SCORER_CONFIG,
                 model="/model/prior.model",
             )
-            assert "error" in result
-            assert "Maximum concurrent jobs" in result["error"]
+
+        assert "error" not in result
+        assert result["state"] == "queued"
+        assert result["queue_position"] == 1
+        assert f"{len(running_ids)} running jobs" in result["note"]
+
+        job_dir = Path(result["working_dir"])
+        assert (job_dir / "config.toml").exists()
+        assert (job_dir / "job_metadata.json").exists()
+
+        for job_id in running_ids:
+            assert manager._jobs[job_id].state == JobState.RUNNING
+
+    def test_queued_job_starts_when_slot_frees(self, manager):
+        """A queued job starts on its own once a running job finishes."""
+        with patch.object(manager, "_start_process") as start_process:
+            running_ids = []
+            for i in range(manager._config.jobs.max_concurrent_jobs):
+                running_ids.append(
+                    manager.create_and_start(
+                        ttp_id=f"ttp-{i}",
+                        ttp_version=1,
+                        scorer_config=MINIMAL_SCORER_CONFIG,
+                        model="/model/prior.model",
+                    )["job_id"]
+                )
+
+            queued_id = manager.create_and_start(
+                ttp_id="ttp-queued",
+                ttp_version=1,
+                scorer_config=MINIMAL_SCORER_CONFIG,
+                model="/model/prior.model",
+            )["job_id"]
+            assert manager._jobs[queued_id].state == JobState.QUEUED
+
+            finished = manager._jobs[running_ids[0]]
+            finished._process = MagicMock()
+            finished._process.poll.return_value = 0
+            start_process.reset_mock()
+
+            manager._poll_process(finished)
+
+        assert finished.state == JobState.COMPLETED
+        assert manager._jobs[queued_id].state == JobState.RUNNING
+        start_process.assert_called_once_with(manager._jobs[queued_id])
+
+    def test_queued_jobs_start_in_fifo_order(self, manager):
+        """Two queued jobs start oldest first as slots free up."""
+        with patch.object(manager, "_start_process"):
+            running_ids = []
+            for i in range(manager._config.jobs.max_concurrent_jobs):
+                running_ids.append(
+                    manager.create_and_start(
+                        ttp_id=f"ttp-{i}",
+                        ttp_version=1,
+                        scorer_config=MINIMAL_SCORER_CONFIG,
+                        model="/model/prior.model",
+                    )["job_id"]
+                )
+
+            first = manager.create_and_start(
+                ttp_id="ttp-first",
+                ttp_version=1,
+                scorer_config=MINIMAL_SCORER_CONFIG,
+                model="/model/prior.model",
+            )
+            second = manager.create_and_start(
+                ttp_id="ttp-second",
+                ttp_version=1,
+                scorer_config=MINIMAL_SCORER_CONFIG,
+                model="/model/prior.model",
+            )
+
+            assert first["queue_position"] == 1
+            assert second["queue_position"] == 2
+            assert manager.get_status(second["job_id"])["queue_position"] == 2
+
+            manager.stop_job(running_ids[0])
+            assert manager._jobs[first["job_id"]].state == JobState.RUNNING
+            assert manager._jobs[second["job_id"]].state == JobState.QUEUED
+
+            manager.stop_job(running_ids[1])
+            assert manager._jobs[second["job_id"]].state == JobState.RUNNING
+
+    def test_a_queued_job_can_be_dropped_before_it_starts(self, manager):
+        """Stopping a job that is still waiting takes it out of the queue."""
+        with patch.object(manager, "_start_process") as start_process:
+            for i in range(manager._config.jobs.max_concurrent_jobs):
+                manager.create_and_start(
+                    ttp_id=f"ttp-{i}",
+                    ttp_version=1,
+                    scorer_config=MINIMAL_SCORER_CONFIG,
+                    model="/model/prior.model",
+                )
+
+            queued_id = manager.create_and_start(
+                ttp_id="ttp-queued",
+                ttp_version=1,
+                scorer_config=MINIMAL_SCORER_CONFIG,
+                model="/model/prior.model",
+            )["job_id"]
+            start_process.reset_mock()
+
+            result = manager.stop_job(queued_id)
+
+            assert result["message"] == "Job dropped from the queue; it never started"
+            assert manager._jobs[queued_id].state == JobState.STOPPED
+            # It never ran, so nothing was signalled and no slot came free.
+            start_process.assert_not_called()
+
+    def test_a_dropped_job_does_not_start_when_a_slot_frees(self, manager):
+        with patch.object(manager, "_start_process"):
+            running_ids = [
+                manager.create_and_start(
+                    ttp_id=f"ttp-{i}",
+                    ttp_version=1,
+                    scorer_config=MINIMAL_SCORER_CONFIG,
+                    model="/model/prior.model",
+                )["job_id"]
+                for i in range(manager._config.jobs.max_concurrent_jobs)
+            ]
+            queued_id = manager.create_and_start(
+                ttp_id="ttp-queued",
+                ttp_version=1,
+                scorer_config=MINIMAL_SCORER_CONFIG,
+                model="/model/prior.model",
+            )["job_id"]
+
+            manager.stop_job(queued_id)
+            manager.stop_job(running_ids[0])
+
+            assert manager._jobs[queued_id].state == JobState.STOPPED
+
+    def test_a_job_left_queued_by_a_restart_is_picked_up(self, manager, monkeypatch):
+        """The server takes over a queue it finds, instead of leaving it to sit."""
+        from reinvent4_mcp.jobs import manager as manager_module
+
+        with patch.object(manager, "_start_process"):
+            queued_id = manager.create_and_start(
+                ttp_id="ttp-queued",
+                ttp_version=1,
+                scorer_config=MINIMAL_SCORER_CONFIG,
+                model="/model/prior.model",
+            )["job_id"]
+        manager._jobs[queued_id].state = JobState.QUEUED
+
+        monkeypatch.setattr(manager_module, "_manager", None)
+        monkeypatch.setattr(manager_module, "JobManager", lambda: manager)
+        with patch.object(manager, "_start_process") as start_process:
+            restarted = manager_module.get_job_manager()
+
+        assert restarted._jobs[queued_id].state == JobState.RUNNING
+        start_process.assert_called_once()
+
+    def test_launch_never_stops_a_running_job(self, manager):
+        """Launching leaves running jobs alone, however many are queued."""
+        with patch.object(manager, "_start_process"):
+            with patch.object(manager, "stop_job") as stop_job:
+                job_ids = []
+                for i in range(manager._config.jobs.max_concurrent_jobs + 2):
+                    result = manager.create_and_start(
+                        ttp_id=f"ttp-{i}",
+                        ttp_version=1,
+                        scorer_config=MINIMAL_SCORER_CONFIG,
+                        model="/model/prior.model",
+                    )
+                    assert "stopped_previous_jobs" not in result
+                    job_ids.append(result["job_id"])
+
+                stop_job.assert_not_called()
+
+        states = [manager._jobs[j].state for j in job_ids]
+        assert states.count(JobState.RUNNING) == manager._config.jobs.max_concurrent_jobs
+        assert states.count(JobState.QUEUED) == 2
 
     def test_get_status_unknown_job(self, manager):
         result = manager.get_status("nonexistent")
@@ -1050,6 +1222,43 @@ class TestJobManagerStop:
 
         stop_result = manager.stop_job(job_id)
         assert "error" in stop_result
+
+    def test_the_exit_a_stop_causes_is_not_a_failure(self, manager):
+        """The watchers see the process die mid-stop; the job still ends stopped, with no error."""
+        with patch.object(manager, "_start_process"):
+            job_id = manager.create_and_start(
+                ttp_id="test-ttp",
+                ttp_version=1,
+                scorer_config=MINIMAL_SCORER_CONFIG,
+                model="/model/prior.model",
+            )["job_id"]
+        job = manager._jobs[job_id]
+        job.pid = 4242
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.stderr.read.return_value = b"StageInterruptedUncontrolled: Signal 15"
+        seen = []
+
+        def wait(timeout=None):
+            proc.returncode = 1
+            proc.poll.return_value = 1
+            if timeout is not None:
+                manager._monitor_process(job)
+                manager._poll_process(job)
+                seen.append((job.state, job.error))
+            return 1
+
+        proc.wait.side_effect = wait
+        job._process = proc
+
+        with patch("os.kill"):
+            result = manager.stop_job(job_id)
+
+        assert seen == [(JobState.RUNNING, None)]
+        assert job.state == JobState.STOPPED
+        assert job.error is None
+        assert result["state"] == "stopped"
+        assert result["error"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -1552,20 +1761,52 @@ class TestJobManagerTL:
         assert "validation_smiles_file" in toml_content
 
     def test_tl_max_concurrent_enforced(self, manager):
+        """A TL launch past the limit is queued with its files written."""
         with patch.object(manager, "_start_process"):
+            running_ids = []
             for i in range(manager._config.jobs.max_concurrent_jobs):
                 result = manager.create_and_start_tl(
                     model="/model/prior.model",
                     smiles=["CCO"],
                 )
                 assert "error" not in result
-                manager._jobs[result["job_id"]].state = JobState.RUNNING
+                assert result["state"] == "running"
+                running_ids.append(result["job_id"])
 
             result = manager.create_and_start_tl(
                 model="/model/prior.model",
                 smiles=["CCO"],
             )
-            assert "error" in result
+
+        assert "error" not in result
+        assert result["state"] == "queued"
+        assert result["queue_position"] == 1
+
+        job_dir = Path(result["working_dir"])
+        assert (job_dir / "config.toml").exists()
+        assert (job_dir / "train.smi").exists()
+
+        for job_id in running_ids:
+            assert manager._jobs[job_id].state == JobState.RUNNING
+
+    def test_tl_shares_slots_with_optimization(self, manager):
+        """TL and optimization jobs draw on the same concurrency budget."""
+        with patch.object(manager, "_start_process"):
+            for i in range(manager._config.jobs.max_concurrent_jobs):
+                manager.create_and_start(
+                    ttp_id=f"ttp-{i}",
+                    ttp_version=1,
+                    scorer_config=MINIMAL_SCORER_CONFIG,
+                    model="/model/prior.model",
+                )
+
+            result = manager.create_and_start_tl(
+                model="/model/prior.model",
+                smiles=["CCO"],
+            )
+
+        assert result["state"] == "queued"
+        assert result["queue_position"] == 1
 
     def test_tl_job_to_dict(self, manager, tmp_path):
         with patch.object(manager, "_start_process"):
@@ -1888,6 +2129,49 @@ class TestMol2MolValidation:
         assert result["job_id"] == "m2m01"
         call_kwargs = mock_mgr.return_value.create_and_start.call_args.kwargs
         assert call_kwargs["seed_smiles"] == ["CCO", "c1ccccc1"]
+
+    @patch("reinvent4_mcp.tools.optimization._unsupported_tokens", return_value={})
+    @patch("reinvent4_mcp.jobs.manager.get_job_manager")
+    @patch("reinvent4_mcp.ttp.mapper.ttp_to_scorer_config")
+    @patch("reinvent4_mcp.ttp.mapper.get_mapper_summary")
+    @patch("reinvent4_mcp.tools.ttp.resolve_ttp")
+    def test_pasted_seeds_are_split(
+        self, mock_resolve, mock_summary, mock_scorer, mock_mgr, _tokens,
+    ):
+        from reinvent4_mcp.tools.optimization import run_optimization
+        from reinvent4_mcp.ttp.schema import TTP
+
+        mock_resolve.return_value = TTP.model_validate(MINIMAL_TTP)
+        mock_scorer.return_value = {"type": "geometric_mean", "component": [{"QED": {}}]}
+        mock_summary.return_value = {"n_total_components": 1}
+        mock_mgr.return_value.create_and_start.return_value = {"job_id": "m2m02"}
+
+        result = run_optimization(
+            ttp_id="test-opt-ttp",
+            model=".mol2mol_medium_similarity",
+            seed_smiles=["CCO\nc1ccccc1, CCN", " "],
+        )
+
+        assert "error" not in result
+        call_kwargs = mock_mgr.return_value.create_and_start.call_args.kwargs
+        assert call_kwargs["seed_smiles"] == ["CCO", "c1ccccc1", "CCN"]
+
+    @patch(
+        "reinvent4_mcp.tools.optimization._unsupported_tokens",
+        return_value={"C[C-]C": ["[C-]"]},
+    )
+    @patch("reinvent4_mcp.tools.ttp.resolve_ttp")
+    def test_seeds_outside_the_vocabulary_are_rejected(self, mock_resolve, _tokens):
+        from reinvent4_mcp.tools.optimization import run_optimization
+
+        result = run_optimization(
+            ttp_id="test-opt-ttp",
+            model=".mol2mol_medium_similarity",
+            seed_smiles=["CCO", "C[C-]C"],
+        )
+
+        assert "[C-]" in result["error"]
+        mock_resolve.assert_not_called()
 
     @patch("reinvent4_mcp.jobs.manager.get_job_manager")
     @patch("reinvent4_mcp.ttp.mapper.ttp_to_scorer_config")

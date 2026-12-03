@@ -38,8 +38,16 @@ def _ext_log_offset() -> int:
         return 0
 
 
-def _structures_logged_since(offset: int) -> list[str]:
-    """Return structure paths recorded by external scorers after ``offset``."""
+def _structures_logged_since(offset: int, smiles: Optional[list[str]] = None) -> list[str]:
+    """Return structure paths recorded by external scorers after ``offset``.
+
+    Every scorer appends to one log, so an offset alone also picks up the
+    structures of whatever else was scoring at the same time -- another tool
+    call on a worker thread, or a training run in its own process.  When
+    *smiles* is given, only records that scored at least one of those
+    molecules are read, which keeps each caller to its own structures.
+    """
+    wanted = set(smiles) if smiles else None
     out: list[str] = []
     try:
         with open(_EXTERNAL_SCORING_LOG) as fh:
@@ -49,6 +57,10 @@ def _structures_logged_since(offset: int) -> list[str]:
                     rec = json.loads(line)
                 except Exception:
                     continue
+                if wanted is not None:
+                    scored = ((rec.get("request") or {}).get("smiles")) or []
+                    if not isinstance(scored, list) or wanted.isdisjoint(scored):
+                        continue
                 arts = (rec.get("response") or {}).get("artifacts") or {}
                 for s in (arts.get("structures") or []):
                     if s and s not in out:
@@ -59,32 +71,27 @@ def _structures_logged_since(offset: int) -> list[str]:
 
 
 def _normalize_endpoint_params(params: dict[str, Any]) -> dict[str, Any]:
-    """Normalize component params to REINVENT4's per-endpoint list format.
+    """Normalize component params to REINVENT4's per-endpoint format.
 
-    REINVENT4 expects each param value to be a list with one element per
-    endpoint.  Since MCP always creates single-endpoint components, this
-    function fixes common agent formatting mistakes:
+    Each endpoint's ``params`` holds plain values; REINVENT4's
+    ``collect_params`` gathers them across endpoints into the lists its
+    component parameters expect, so a list here becomes a list of lists.
+    Since MCP always creates single-endpoint components, this function
+    fixes common agent formatting mistakes:
 
-    - Plain scalar  ``3``        -> ``[3]``
-    - Plain bool    ``True``     -> ``[True]``
-    - Double-nested ``[[3]]``    -> ``[3]``
-    - Double-nested ``[[True]]`` -> ``[True]``
-    - Already OK    ``[3]``      -> ``[3]``  (unchanged)
-    - List param    ``[["CCO"]]``-> ``[["CCO"]]``  (unchanged)
+    - Plain scalar  ``3``         -> ``3``  (unchanged)
+    - Wrapped       ``[3]``       -> ``3``
+    - Double-nested ``[[True]]``  -> ``True``
+    - List param    ``["CCO"]``   -> ``["CCO"]``  (unchanged)
+    - Nested list   ``[["CCO"]]`` -> ``["CCO"]``
     """
     result: dict[str, Any] = {}
     for key, value in params.items():
-        if not isinstance(value, list):
-            result[key] = [value]
-        elif (
-            len(value) == 1
-            and isinstance(value[0], list)
-            and len(value[0]) == 1
-            and isinstance(value[0][0], (int, float, bool))
-        ):
-            result[key] = [value[0][0]]
-        else:
-            result[key] = value
+        while isinstance(value, list) and len(value) == 1 and isinstance(value[0], list):
+            value = value[0]
+        if isinstance(value, list) and len(value) == 1 and isinstance(value[0], (int, float, bool)):
+            value = value[0]
+        result[key] = value
     return result
 
 
@@ -151,6 +158,48 @@ def _extract_raw_scores(
         return [[float(v) for v in endpoint] for endpoint in raw]
     except Exception:
         return []
+
+
+#: Per-molecule values from external services that a reader needs to judge a
+#: score: Boltz confidence and affinity (the UI only shows an affinity when the
+#: confidence passes), the structure it came from, PoseBusters check counts,
+#: and ADMET spread and applicability domain.
+_DETAIL_KEYS = (
+    "affinity_pred_value",
+    "affinity_probability_binary",
+    "affinity_pred_value1",
+    "affinity_pred_value2",
+    "confidence_score",
+    "ligand_iptm",
+    "structure_path",
+    "n_checks_passed",
+    "n_checks_total",
+    "std",
+    "ad_pass",
+)
+
+
+def _component_details(md: dict[str, list], idx: int) -> dict[str, Any]:
+    """The detail values of one molecule from one component's metadata."""
+    details: dict[str, Any] = {}
+    for key in _DETAIL_KEYS:
+        vals = md.get(key)
+        if vals is None or idx >= len(vals):
+            continue
+        value = vals[idx]
+        if isinstance(value, float) and np.isnan(value):
+            continue
+        if value is not None and value != "None":
+            details[key] = value
+    # PoseBusters reports one boolean per check; name the ones that failed.
+    if "n_checks_total" in md:
+        failed = [
+            key for key, vals in md.items()
+            if key not in _DETAIL_KEYS and idx < len(vals) and vals[idx] is False
+        ]
+        if failed:
+            details["failed_checks"] = failed
+    return details
 
 
 def _format_results(
@@ -228,6 +277,9 @@ def _format_results(
                     "raw": raw,
                     "transform_type": transform_type,
                 }
+                details = _component_details(component_metadata.get(id(comp_result), {}), i)
+                if details:
+                    mol_data["components"][comp_name]["details"] = details
 
                 if i == 0:
                     n_components_total += 1
@@ -555,12 +607,14 @@ def _score_full(
     result["mapper_summary"] = summary
     _annotate_component_sources(result, ttp, summary.get("external_components", []))
 
-    # Surface any structures produced this run (e.g. Boltz cofolds) so the agent
-    # can profile the exact deposited pose via profile_interactions instead of
-    # guessing among pre-existing files. The log is authoritative (component
-    # instances run in a pool, so their in-memory artifacts don't reach here);
-    # fall back to the instance collector if the log is unavailable.
-    structures = _structures_logged_since(log_offset)
+    # Surface the structures produced for these molecules (e.g. Boltz cofolds) so
+    # the agent can profile the exact deposited pose via profile_interactions
+    # instead of guessing among pre-existing files. The log is authoritative
+    # (component instances run in a pool, so their in-memory artifacts don't
+    # reach here) and is read back by molecule, since anything else scoring at
+    # the same time appends to it too; fall back to the instance collector if
+    # the log is unavailable.
+    structures = _structures_logged_since(log_offset, smiles)
     if not structures:
         try:
             structures = scorer.collected_structures()

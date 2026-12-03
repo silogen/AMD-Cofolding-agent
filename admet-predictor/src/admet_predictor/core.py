@@ -21,16 +21,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pickle
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pickle
-from rdkit import Chem, RDLogger, DataStructs
+from rdkit import Chem, DataStructs, RDLogger
+from rdkit.Avalon import pyAvalonTools
 from rdkit.Chem import Descriptors
 from rdkit.ML.Descriptors.MoleculeDescriptors import MolecularDescriptorCalculator
-from rdkit.Avalon import pyAvalonTools
 
 from admet_predictor.standardize import standardize_one
 

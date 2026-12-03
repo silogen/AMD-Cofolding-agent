@@ -1,3 +1,8 @@
+<!--
+Copyright Advanced Micro Devices, Inc.
+SPDX-License-Identifier: MIT
+-->
+
 # Apptainer / Singularity stack (AMD + NVIDIA)
 
 Run the full 6-service `dd_agentic` stack under **Apptainer/Singularity** on a
